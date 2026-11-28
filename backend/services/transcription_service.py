@@ -1,15 +1,21 @@
 import json, os, subprocess
-from functools import lru_cache
 from pathlib import Path
 from dotenv import load_dotenv
 from backend.utils.storage import AUDIO_DIR, TRANSCRIPT_DIR
 load_dotenv()
 
 
-@lru_cache(maxsize=2)
 def _load_whisper_model(model_name: str):
-    import whisper
-    return whisper.load_model(model_name)
+    from faster_whisper import WhisperModel
+    # CTranslate2's int8 CPU path uses substantially less memory than the
+    # PyTorch implementation and fits on Render's 512 MiB free instances.
+    return WhisperModel(
+        model_name,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=max(1, int(os.getenv("WHISPER_CPU_THREADS", "1"))),
+        num_workers=1,
+    )
 
 def extract_audio(video_path: Path, video_id: int) -> Path:
     output_path = AUDIO_DIR / f"video_{video_id}.wav"
@@ -30,12 +36,17 @@ def transcribe_audio(audio_path: Path, video_id: int) -> dict:
         model = _load_whisper_model(os.getenv("WHISPER_MODEL", "tiny"))
     except ImportError as exc:
         raise RuntimeError("Whisper is not installed. Run pip install -r requirements.txt.") from exc
-    result = model.transcribe(str(audio_path), fp16=False, verbose=False)
-    payload = {"video_id": video_id, "language": result.get("language"),
-               "text": (result.get("text") or "").strip(),
-               "segments": [{"start": round(float(s.get("start", 0)), 2),
-                             "end": round(float(s.get("end", 0)), 2),
-                             "text": str(s.get("text", "")).strip()} for s in result.get("segments", [])]}
+    segments, info = model.transcribe(
+        str(audio_path),
+        beam_size=1,
+        condition_on_previous_text=False,
+    )
+    rows = [{"start": round(float(segment.start), 2),
+             "end": round(float(segment.end), 2),
+             "text": str(segment.text).strip()} for segment in segments]
+    payload = {"video_id": video_id, "language": getattr(info, "language", None),
+               "text": " ".join(row["text"] for row in rows).strip(),
+               "segments": rows}
     (TRANSCRIPT_DIR / f"video_{video_id}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return payload
 

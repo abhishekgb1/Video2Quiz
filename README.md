@@ -6,7 +6,7 @@ Video2Quiz turns an educational video into a timestamped transcript and a small 
 
 1. Validate and save an uploaded video, or submit a supported public YouTube URL through yt-dlp.
 2. FFmpeg converts the audio to mono 16 kHz WAV.
-3. OpenAI Whisper creates a transcript with speech segment start/end times. `WHISPER_MODEL=tiny` is the fast default for local/free CPU hosting; use `base` or another installed Whisper model if you prefer higher accuracy and have the memory/time available. The first run downloads the model.
+3. Faster-Whisper creates a transcript with speech segment start/end times. `WHISPER_MODEL=tiny` with int8 CPU inference is the memory-efficient default for free hosting; larger models require more memory and time. The first run downloads the model.
 4. OpenCV samples frames at the configured interval and Tesseract OCR extracts readable slide text with timestamps. OCR is optional when its Python modules are unavailable; set `ENABLE_VISUAL_OCR=false` to disable it.
 5. Transcript and OCR snippets are persisted separately and both can contribute to extractive quiz generation. This baseline generator is not an LLM: it masks a repeated content term, chooses three other terms from the source as distractors, and skips candidates that lack four distinct terms. Review its questions before formal assessment.
 6. Quiz attempts and answer snapshots are stored in SQLAlchemy models and evaluated by the API.
@@ -59,6 +59,7 @@ Open http://localhost:5173. API docs are at http://127.0.0.1:8000/docs and readi
 - `VIDEO2QUIZ_DATA_DIR`: source videos, extracted audio, and transcript artifacts (default `./data`).
 - `MAX_UPLOAD_MB`: maximum upload size (default 500).
 - `WHISPER_MODEL`: Whisper model name; default `tiny` for CPU responsiveness.
+- `WHISPER_CPU_THREADS`: CPU threads used by Faster-Whisper (default 1 for free hosting).
 - `ENABLE_VISUAL_OCR`: enable/disable frame OCR (default true).
 - `OCR_SAMPLE_INTERVAL_SECONDS`: sample interval (default 30 seconds; minimum effective interval is 5 seconds).
 - `OCR_MAX_FRAMES`: upper bound on frames sampled per video (default 120, hard-capped at 120).

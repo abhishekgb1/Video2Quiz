@@ -8,9 +8,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from backend.api.videos import cleanup_expired_sessions, router as videos_router
 from backend.database.database import engine  # noqa: F401; retained for app/test integrations
+from backend.services.video_service import recover_interrupted_jobs
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(recover_interrupted_jobs)
+
     async def cleanup_loop():
         while True:
             await asyncio.to_thread(cleanup_expired_sessions)

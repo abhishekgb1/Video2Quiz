@@ -7,6 +7,27 @@ from backend.services.quiz_service import persist_questions
 from backend.services.transcription_service import extract_audio, extract_visual_text, transcribe_audio
 logger = logging.getLogger(__name__)
 
+
+def recover_interrupted_jobs() -> int:
+    """Mark jobs interrupted by a host restart instead of leaving them stuck."""
+    db: Session = SessionLocal()
+    try:
+        count = db.query(Video).filter(Video.status.in_({
+            "extracting_audio", "transcribing", "extracting_visual_text", "generating_quiz"
+        })).update({
+            Video.status: "failed",
+            Video.progress_message: "Processing was interrupted by a server restart. Delete this item and upload it again.",
+            Video.error_message: "The processing server restarted before this job completed. Please upload the video again.",
+        }, synchronize_session=False)
+        db.commit()
+        return count
+    except Exception:
+        db.rollback()
+        logger.exception("Could not recover interrupted video jobs")
+        return 0
+    finally:
+        db.close()
+
 def process_video(video_id: int):
     db: Session = SessionLocal()
     try:
@@ -18,7 +39,7 @@ def process_video(video_id: int):
         db.commit()
         audio_path = extract_audio(Path(video.file_path), video_id)
         video.status = "transcribing"
-        video.progress_message = "Whisper is transcribing speech and creating timestamps. Longer videos take longer."
+        video.progress_message = "Memory-efficient Whisper is transcribing speech and creating timestamps."
         db.commit()
         data = transcribe_audio(audio_path, video_id)
         video.status = "extracting_visual_text"
