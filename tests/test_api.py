@@ -56,6 +56,8 @@ def create_processed_video(question_versions=None):
     db = database.SessionLocal()
     video = Video(
         source_type="upload",
+        session_id="legacy-session",
+        session_expires_at=datetime.utcnow() + timedelta(minutes=5),
         stored_filename="exam-test.mp4",
         file_path="exam-test.mp4",
         status="completed",
@@ -134,6 +136,35 @@ def test_delete_video_removes_saved_data_and_media(client, tmp_path):
     assert not stored_path.exists()
     assert client.get("/api/videos").json() == []
     assert client.get(f"/api/videos/{video['id']}").status_code == 404
+
+
+def test_temporary_sessions_are_isolated_and_expired_data_is_cleaned(client, tmp_path):
+    from backend.api.videos import cleanup_expired_sessions
+
+    session_a = {"X-Session-ID": "browser-a"}
+    session_b = {"X-Session-ID": "browser-b"}
+    uploaded = client.post(
+        "/api/videos/upload",
+        headers=session_a,
+        files={"file": ("temporary.mp4", b"temporary bytes", "video/mp4")},
+    ).json()
+    stored_path = tmp_path / uploaded["stored_filename"]
+
+    assert len(client.get("/api/videos", headers=session_a).json()) == 1
+    assert client.get("/api/videos", headers=session_b).json() == []
+    assert client.delete(f"/api/videos/{uploaded['id']}", headers=session_b).status_code == 404
+
+    db = database.SessionLocal()
+    try:
+        video = db.query(Video).filter(Video.id == uploaded["id"]).one()
+        video.session_expires_at = datetime.utcnow() - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+
+    assert cleanup_expired_sessions() == 1
+    assert not stored_path.exists()
+    assert client.get("/api/videos", headers=session_a).json() == []
 
 
 def test_start_exam_uses_latest_version_without_revealing_answers(client):
@@ -335,6 +366,7 @@ def test_submission_transaction_rolls_back_on_persistence_failure(client, monkey
                 started["attempt_id"],
                 ExamAttemptSubmission(answers={question_ids[1][0]: "A"}),
                 db,
+                "legacy-session",
             )
     finally:
         monkeypatch.undo()

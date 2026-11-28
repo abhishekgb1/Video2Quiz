@@ -7,6 +7,8 @@ class Video(Base):
     __tablename__ = "videos"
     id = Column(Integer, primary_key=True, index=True)
     source_type = Column(String(20), nullable=False, default="upload")
+    session_id = Column(String(64), nullable=True, index=True)
+    session_expires_at = Column(DateTime, nullable=True, index=True)
     original_filename = Column(String(255), nullable=True)
     stored_filename = Column(String(255), nullable=False)
     file_path = Column(String(1000), nullable=False)

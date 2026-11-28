@@ -1,11 +1,11 @@
 import json, logging, os, shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlparse
 import yt_dlp
 from dotenv import load_dotenv
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Path as ApiPath, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Path as ApiPath, Response, UploadFile, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
@@ -30,6 +30,25 @@ router = APIRouter(prefix="/videos", tags=["Videos"])
 logger = logging.getLogger(__name__)
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
+SESSION_TTL_MINUTES = max(1, int(os.getenv("SESSION_TTL_MINUTES", "5")))
+
+
+def get_session_id(x_session_id: Annotated[str | None, Header(alias="X-Session-ID")] = None) -> str:
+    value = (x_session_id or "legacy-session").strip()
+    if not value or len(value) > 64 or not all(character.isalnum() or character in "-_" for character in value):
+        raise HTTPException(status_code=400, detail="Invalid browser session identifier.")
+    return value
+
+
+def _session_expiry() -> datetime:
+    return datetime.utcnow() + timedelta(minutes=SESSION_TTL_MINUTES)
+
+
+def _touch_session(db: Session, session_id: str) -> None:
+    db.query(Video).filter(Video.session_id == session_id).update(
+        {Video.session_expires_at: _session_expiry()}, synchronize_session=False
+    )
+    db.commit()
 
 
 def _quiz_questions(db: Session, video_id: int):
@@ -75,7 +94,7 @@ def validate_youtube_url(url: str):
     return url
 
 @router.post("/upload", response_model=VideoOut, status_code=status.HTTP_202_ACCEPTED)
-async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...), db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
     extension = Path(file.filename or "").suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"Unsupported file type. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
@@ -96,7 +115,7 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
         raise
     finally:
         await file.close()
-    video = Video(source_type="upload", original_filename=(file.filename or "uploaded_video")[:255],
+    video = Video(source_type="upload", session_id=session_id, session_expires_at=_session_expiry(), original_filename=(file.filename or "uploaded_video")[:255],
                   stored_filename=stored_filename, file_path=str(destination.resolve()), status="uploaded")
     try:
         db.add(video); db.commit(); db.refresh(video)
@@ -107,9 +126,9 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
     return video
 
 @router.post("/youtube", response_model=VideoOut, status_code=status.HTTP_202_ACCEPTED)
-def submit_youtube(payload: YouTubeRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def submit_youtube(payload: YouTubeRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
     url = validate_youtube_url(payload.url.strip())
-    video = Video(source_type="youtube", original_filename="YouTube video", stored_filename="pending",
+    video = Video(source_type="youtube", session_id=session_id, session_expires_at=_session_expiry(), original_filename="YouTube video", stored_filename="pending",
                   file_path="", source_url=url, status="downloading")
     db.add(video); db.commit(); db.refresh(video)
     background_tasks.add_task(download_and_process_youtube, video.id, url)
@@ -182,8 +201,15 @@ def download_and_process_youtube(video_id: int, url: str):
     process_video(video_id)
 
 @router.get("", response_model=list[VideoOut])
-def list_videos(db: Session = Depends(get_db)):
-    return db.query(Video).order_by(Video.created_at.desc()).limit(100).all()
+def list_videos(db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    _touch_session(db, session_id)
+    return db.query(Video).filter(Video.session_id == session_id).order_by(Video.created_at.desc()).limit(100).all()
+
+
+@router.post("/sessions/heartbeat")
+def session_heartbeat(db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    _touch_session(db, session_id)
+    return {"active": True, "expires_in_seconds": SESSION_TTL_MINUTES * 60}
 
 
 def _delete_video_artifacts(video: Video) -> list[str]:
@@ -206,54 +232,76 @@ def _delete_video_artifacts(video: Video) -> list[str]:
     return deleted
 
 
+def _delete_video_data(db: Session, video: Video) -> list[str]:
+    attempt_ids = [row[0] for row in db.query(ExamAttempt.id).filter(ExamAttempt.video_id == video.id).all()]
+    if attempt_ids:
+        db.query(ExamResponse).filter(ExamResponse.attempt_id.in_(attempt_ids)).delete(synchronize_session=False)
+        db.query(ExamAttempt).filter(ExamAttempt.id.in_(attempt_ids)).delete(synchronize_session=False)
+    db.query(Question).filter(Question.video_id == video.id).delete(synchronize_session=False)
+    db.query(Transcript).filter(Transcript.video_id == video.id).delete(synchronize_session=False)
+    db.delete(video)
+    db.commit()
+    return _delete_video_artifacts(video)
+
+
+def cleanup_expired_sessions() -> int:
+    from backend.database.database import SessionLocal
+    db = SessionLocal()
+    deleted = 0
+    try:
+        expired = db.query(Video).filter(
+            Video.session_id.isnot(None),
+            Video.session_expires_at.isnot(None),
+            Video.session_expires_at < datetime.utcnow(),
+        ).all()
+        for video in expired:
+            _delete_video_data(db, video)
+            deleted += 1
+        return deleted
+    except Exception:
+        db.rollback()
+        logger.exception("Temporary-session cleanup failed")
+        return deleted
+    finally:
+        db.close()
+
+
 @router.delete("/{video_id}")
-def delete_video(video_id: Annotated[int, ApiPath(gt=0)], db: Session = Depends(get_db)):
-    video = db.query(Video).filter(Video.id == video_id).first()
+def delete_video(video_id: Annotated[int, ApiPath(gt=0)], db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    video = db.query(Video).filter(Video.id == video_id, Video.session_id == session_id).first()
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
     try:
-        attempt_ids = [row[0] for row in db.query(ExamAttempt.id).filter(ExamAttempt.video_id == video_id).all()]
-        if attempt_ids:
-            db.query(ExamResponse).filter(ExamResponse.attempt_id.in_(attempt_ids)).delete(
-                synchronize_session=False
-            )
-            db.query(ExamAttempt).filter(ExamAttempt.id.in_(attempt_ids)).delete(
-                synchronize_session=False
-            )
-        db.query(Question).filter(Question.video_id == video_id).delete(synchronize_session=False)
-        db.query(Transcript).filter(Transcript.video_id == video_id).delete(synchronize_session=False)
-        db.delete(video)
-        db.commit()
+        deleted_files = _delete_video_data(db, video)
     except Exception:
         db.rollback()
         logger.exception("Could not delete video_id=%s", video_id)
         raise HTTPException(status_code=500, detail="Could not delete this video and its saved quiz data.")
 
-    deleted_files = _delete_video_artifacts(video)
     return {"video_id": video_id, "deleted": True, "deleted_files": deleted_files}
 
 @router.get("/{video_id}", response_model=VideoOut)
-def get_video(video_id: int, db: Session = Depends(get_db)):
-    video = db.query(Video).filter(Video.id == video_id).first()
+def get_video(video_id: int, db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    video = db.query(Video).filter(Video.id == video_id, Video.session_id == session_id).first()
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
     return video
 
 @router.get("/{video_id}/transcript", response_model=TranscriptOut)
-def get_transcript(video_id: int, db: Session = Depends(get_db)):
+def get_transcript(video_id: int, db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    video = db.query(Video).filter(Video.id == video_id, Video.session_id == session_id).first()
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found.")
     transcript = db.query(Transcript).filter(Transcript.video_id == video_id).first()
     if not transcript:
-        video = db.query(Video).filter(Video.id == video_id).first()
-        if not video:
-            raise HTTPException(status_code=404, detail="Video not found.")
         raise HTTPException(status_code=409, detail=f"Transcript not available yet. Current status: {video.status}")
     return {"video_id": video_id, "text": transcript.text, "language": transcript.language,
             "segments": json.loads(transcript.segments_json or "[]"),
             "visual_text": json.loads(getattr(transcript, "visual_text_json", "[]") or "[]")}
 
 @router.get("/{video_id}/quiz")
-def get_quiz(video_id: int, db: Session = Depends(get_db)):
-    video = db.query(Video).filter(Video.id == video_id).first()
+def get_quiz(video_id: int, db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    video = db.query(Video).filter(Video.id == video_id, Video.session_id == session_id).first()
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
     quiz_version, questions = _quiz_questions(db, video_id)
@@ -266,8 +314,8 @@ def get_quiz(video_id: int, db: Session = Depends(get_db)):
             "notice": "Questions are generated from the video transcript. Submit your answers to see your score and feedback."}
 
 @router.post("/{video_id}/evaluate")
-def evaluate_quiz(video_id: int, payload: ExamSubmission, db: Session = Depends(get_db)):
-    video = db.query(Video).filter(Video.id == video_id).first()
+def evaluate_quiz(video_id: int, payload: ExamSubmission, db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    video = db.query(Video).filter(Video.id == video_id, Video.session_id == session_id).first()
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
     quiz_version, questions = _quiz_questions(db, video_id)
@@ -373,9 +421,10 @@ def start_exam_attempt(
     payload: ExamAttemptStartRequest,
     response: Response,
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     try:
-        video = db.query(Video).filter(Video.id == video_id).with_for_update().first()
+        video = db.query(Video).filter(Video.id == video_id, Video.session_id == session_id).with_for_update().first()
         if not video:
             raise HTTPException(status_code=404, detail="Video not found.")
         _require_attempt_schema(db)
@@ -445,11 +494,12 @@ def submit_exam_attempt(
     attempt_id: Annotated[int, ApiPath(gt=0)],
     payload: ExamAttemptSubmission,
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     _require_attempt_schema(db)
     try:
-        attempt = db.query(ExamAttempt).filter(
-            ExamAttempt.id == attempt_id
+        attempt = db.query(ExamAttempt).join(Video).filter(
+            ExamAttempt.id == attempt_id, Video.session_id == session_id
         ).with_for_update().first()
         if not attempt:
             raise HTTPException(status_code=404, detail="Exam attempt not found.")
@@ -535,9 +585,12 @@ def submit_exam_attempt(
 def get_exam_attempt_result(
     attempt_id: Annotated[int, ApiPath(gt=0)],
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
     _require_attempt_schema(db)
-    attempt = db.query(ExamAttempt).filter(ExamAttempt.id == attempt_id).first()
+    attempt = db.query(ExamAttempt).join(Video).filter(
+        ExamAttempt.id == attempt_id, Video.session_id == session_id
+    ).first()
     if not attempt:
         raise HTTPException(status_code=404, detail="Exam attempt not found.")
     if attempt.status != "completed" or attempt.submitted_at is None:
@@ -555,8 +608,9 @@ def get_exam_attempt_result(
 def list_video_exam_attempts(
     video_id: Annotated[int, ApiPath(gt=0)],
     db: Session = Depends(get_db),
+    session_id: str = Depends(get_session_id),
 ):
-    video = db.query(Video).filter(Video.id == video_id).first()
+    video = db.query(Video).filter(Video.id == video_id, Video.session_id == session_id).first()
     if not video:
         raise HTTPException(status_code=404, detail="Video not found.")
     _require_attempt_schema(db)

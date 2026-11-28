@@ -46,6 +46,7 @@ def transcript():
 def video(db):
     row = Video(
         source_type="upload",
+        session_id="legacy-session",
         stored_filename="test.mp4",
         file_path="test.mp4",
         status="completed",
@@ -89,7 +90,7 @@ def test_retrieval_returns_only_latest_version(db, video, transcript):
     quiz_service.persist_questions(db, video.id, transcript)
     quiz_service.persist_questions(db, video.id, transcript)
 
-    response = get_quiz(video.id, db)
+    response = get_quiz(video.id, db, "legacy-session")
 
     assert response["quiz_version"] == 2
     assert response["questions"]
@@ -107,7 +108,7 @@ def test_grading_rejects_question_id_from_older_version(db, video, transcript):
     quiz_service.persist_questions(db, video.id, transcript)
 
     with pytest.raises(HTTPException) as error:
-        evaluate_quiz(video.id, ExamSubmission(answers={old_id: "anything"}), db)
+        evaluate_quiz(video.id, ExamSubmission(answers={old_id: "anything"}), db, "legacy-session")
 
     assert error.value.status_code == 400
 
@@ -126,7 +127,7 @@ def test_failed_insert_keeps_previous_version_usable(db, video, transcript, monk
 
     after = question_snapshot(db.query(Question).filter_by(video_id=video.id).order_by(Question.id).all())
     assert after == before
-    assert get_quiz(video.id, db)["quiz_version"] == 1
+    assert get_quiz(video.id, db, "legacy-session")["quiz_version"] == 1
 
 
 def test_empty_generation_does_not_create_new_version(db, video, transcript, monkeypatch):
@@ -136,14 +137,14 @@ def test_empty_generation_does_not_create_new_version(db, video, transcript, mon
 
     assert quiz_service.persist_questions(db, video.id, transcript) == 0
     assert question_snapshot(db.query(Question).filter_by(video_id=video.id).all()) == before
-    assert get_quiz(video.id, db)["quiz_version"] == 1
+    assert get_quiz(video.id, db, "legacy-session")["quiz_version"] == 1
 
 
 def test_latest_version_grading_preserves_missing_answer_behavior(db, video, transcript):
     quiz_service.persist_questions(db, video.id, transcript)
     quiz_service.persist_questions(db, video.id, transcript)
 
-    result = evaluate_quiz(video.id, ExamSubmission(answers={}), db)
+    result = evaluate_quiz(video.id, ExamSubmission(answers={}), db, "legacy-session")
 
     assert result["quiz_version"] == 2
     assert result["score"] == 0

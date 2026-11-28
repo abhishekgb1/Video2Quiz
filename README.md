@@ -12,6 +12,8 @@ Video2Quiz turns an educational video into a timestamped transcript and a small 
 6. Quiz attempts and answer snapshots are stored in SQLAlchemy models and evaluated by the API.
 7. The React dashboard displays source, processing progress, transcript, questions, and saved attempts. While processing, it polls the API every 2.5 seconds.
 
+Dashboard data is temporary and isolated per browser tab. The frontend keeps a tab-scoped session active while it is open; after the tab closes, the backend removes its videos, transcripts, quizzes, attempts, results, and local media files when the session expires. Refreshing the same tab preserves the session.
+
 OCR is sampled rather than exhaustive: defaults inspect one frame every 30 seconds and at most 120 frames. It is intended for lecture slides and screen text, not a complete visual understanding system. YouTube processing follows yt-dlp's access behavior and can fail for restricted videos.
 
 ## Local setup (Windows)
@@ -62,6 +64,7 @@ Open http://localhost:5173. API docs are at http://127.0.0.1:8000/docs and readi
 - `OCR_MAX_FRAMES`: upper bound on frames sampled per video (default 120, hard-capped at 120).
 - `TESSERACT_CMD`: optional full path to the Tesseract executable.
 - `CORS_ORIGINS`: comma-separated frontend origins.
+- `SESSION_TTL_MINUTES`: minutes after the last tab activity before its saved data is deleted (default 5).
 
 ## API quick start
 

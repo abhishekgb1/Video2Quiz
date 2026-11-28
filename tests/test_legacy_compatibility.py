@@ -36,6 +36,7 @@ def legacy_client():
     with Session(engine) as db:
         video = Video(
             source_type="upload",
+            session_id="legacy-session",
             stored_filename="legacy.mp4",
             file_path="legacy.mp4",
             status="completed",

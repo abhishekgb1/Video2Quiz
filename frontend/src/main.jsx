@@ -4,6 +4,15 @@ import './style.css'
 
 const API = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
 const ACCEPTED_EXTENSIONS = ['.mp4', '.mov', '.mkv', '.webm', '.avi']
+const SESSION_KEY = 'video2quiz-temporary-session'
+const SESSION_ID = sessionStorage.getItem(SESSION_KEY) || (globalThis.crypto?.randomUUID?.() || `session-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+sessionStorage.setItem(SESSION_KEY, SESSION_ID)
+
+function apiFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {})
+  headers.set('X-Session-ID', SESSION_ID)
+  return fetch(url, { ...options, headers })
+}
 
 function Icon({ name, size = 20 }) {
   const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }
@@ -90,7 +99,7 @@ function App() {
   async function refresh({ silent = false } = {}) {
     if (!silent) setVideosLoading(true)
     try {
-      const response = await fetch(`${API}/videos`)
+      const response = await apiFetch(`${API}/videos`)
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw Error(result.detail || 'Could not load your videos.')
       const allVideos = Array.isArray(result) ? result : []
@@ -107,7 +116,8 @@ function App() {
   useEffect(() => {
     refresh()
     const timer = setInterval(() => refresh({ silent: true }), 5000)
-    return () => clearInterval(timer)
+    const heartbeat = setInterval(() => apiFetch(`${API}/videos/sessions/heartbeat`, { method: 'POST' }).catch(() => {}), 60000)
+    return () => { clearInterval(timer); clearInterval(heartbeat) }
   }, [])
 
   const stats = useMemo(() => ({
@@ -138,7 +148,7 @@ function App() {
     setHistoryLoading(true)
     setHistoryError('')
     try {
-      const response = await fetch(`${API}/videos/${videoId}/attempts`)
+      const response = await apiFetch(`${API}/videos/${videoId}/attempts`)
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw Error(result.detail || 'Could not load exam history.')
       setHistory(Array.isArray(result) ? result : [])
@@ -154,8 +164,8 @@ function App() {
     setQuizError('')
     try {
       const [quizResponse, transcriptResponse] = await Promise.all([
-        fetch(`${API}/videos/${videoId}/quiz`),
-        fetch(`${API}/videos/${videoId}/transcript`),
+        apiFetch(`${API}/videos/${videoId}/quiz`),
+        apiFetch(`${API}/videos/${videoId}/transcript`),
       ])
       if (quizResponse.ok) {
         setQuiz(await quizResponse.json())
@@ -234,7 +244,7 @@ function App() {
     setBusy(true)
     setMessage('Uploading video…')
     try {
-      const response = await fetch(`${API}/videos/upload`, { method: 'POST', body: data })
+      const response = await apiFetch(`${API}/videos/upload`, { method: 'POST', body: data })
       const result = await response.json()
       if (!response.ok) throw Error(result.detail || 'Upload failed.')
       setFile(null)
@@ -254,7 +264,7 @@ function App() {
     setBusy(true)
     setMessage('Submitting YouTube URL…')
     try {
-      const response = await fetch(`${API}/videos/youtube`, {
+      const response = await apiFetch(`${API}/videos/youtube`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: url.trim() }),
       })
@@ -277,7 +287,7 @@ function App() {
     setDeletingId(video.id)
     setMessage('Deleting video and freeing stored space…')
     try {
-      const response = await fetch(`${API}/videos/${video.id}`, { method: 'DELETE' })
+      const response = await apiFetch(`${API}/videos/${video.id}`, { method: 'DELETE' })
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw Error(result.detail || 'Could not delete this video.')
       if (selected?.id === video.id) {
@@ -308,7 +318,7 @@ function App() {
     setHistoryResultLoading(true)
     setHistoryResultError('')
     try {
-      const response = await fetch(`${API}/videos/attempts/${attemptId}`)
+      const response = await apiFetch(`${API}/videos/attempts/${attemptId}`)
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw Error(result.detail || 'Could not load the saved exam result.')
       setHistoryResult(result)
@@ -337,7 +347,7 @@ function App() {
     submissionPayloadRef.current = null
     setSubmissionRetryLocked(false)
     try {
-      const response = await fetch(`${API}/videos/${selected.id}/attempts`, {
+      const response = await apiFetch(`${API}/videos/${selected.id}/attempts`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idempotency_key: startKeyRef.current }),
       })
@@ -374,7 +384,7 @@ function App() {
       const submitUrl = persistentExam
         ? `${API}/videos/attempts/${attempt.attempt_id}/submit`
         : `${API}/videos/${selected.id}/evaluate`
-      const response = await fetch(submitUrl, {
+      const response = await apiFetch(submitUrl, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(submissionPayloadRef.current),
       })
@@ -523,7 +533,7 @@ function App() {
               <label className="url-field"><Icon name="link" size={17}/><input value={url} onChange={event => setUrl(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !busy) youtube() }} placeholder="Paste a public YouTube URL" aria-label="Public YouTube URL"/></label>
               <button className="button button-outline" disabled={busy || !url.trim()} onClick={youtube}>Add link</button>
             </div>
-            <p className="input-footnote">YouTube availability depends on the source video and backend access.</p>
+              <p className="input-footnote">Temporary session: your videos and quiz data are automatically deleted shortly after this tab is closed.</p>
             {message && <div className="toast-message" role="status" aria-live="polite">{message}</div>}
           </section>
 

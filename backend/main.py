@@ -1,16 +1,30 @@
 from contextlib import asynccontextmanager
+import asyncio
 import os
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from backend.api.videos import router as videos_router
+from backend.api.videos import cleanup_expired_sessions, router as videos_router
 from backend.database.database import engine  # noqa: F401; retained for app/test integrations
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    yield
+    async def cleanup_loop():
+        while True:
+            await asyncio.to_thread(cleanup_expired_sessions)
+            await asyncio.sleep(60)
+
+    cleanup_task = asyncio.create_task(cleanup_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
 
 app = FastAPI(title="Video2Quiz API", description="Turn educational videos into timestamped practice quizzes.",
               version="0.5.0", lifespan=lifespan)
