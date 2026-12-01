@@ -16,8 +16,8 @@ async def lifespan(app: FastAPI):
 
     async def cleanup_loop():
         while True:
-            await asyncio.to_thread(cleanup_expired_sessions)
             await asyncio.sleep(60)
+            await asyncio.to_thread(cleanup_expired_sessions)
 
     cleanup_task = asyncio.create_task(cleanup_loop())
     try:
