@@ -118,7 +118,7 @@ function App() {
   useEffect(() => {
     refresh()
     const timer = setInterval(() => refresh({ silent: true }), 5000)
-    const heartbeat = setInterval(() => apiFetch(`${API}/videos/sessions/heartbeat`, { method: 'POST' }).catch(() => {}), 60000)
+    const heartbeat = setInterval(() => apiFetch(`${API}/videos/sessions/heartbeat`, { method: 'POST' }).catch(() => {}), 30000)
     const cleanup = () => fetch(`${API}/videos/sessions/cleanup`, {
       method: 'POST', headers: { 'X-Session-ID': SESSION_ID }, keepalive: true,
     }).catch(() => {})

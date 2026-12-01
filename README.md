@@ -57,7 +57,7 @@ Open http://localhost:5173. API docs are at http://127.0.0.1:8000/docs and readi
 
 - `DATABASE_URL`: SQLAlchemy database URL (required).
 - `VIDEO2QUIZ_DATA_DIR`: source videos, extracted audio, and transcript artifacts (default `./data`).
-- `MAX_UPLOAD_MB`: maximum upload size (default 500).
+- `MAX_UPLOAD_MB`: maximum upload size (default 50 MB for free hosting).
 - `WHISPER_MODEL`: Whisper model name; default `tiny` for CPU responsiveness.
 - `WHISPER_CPU_THREADS`: CPU threads used by Faster-Whisper (default 1 for free hosting).
 - `ENABLE_VISUAL_OCR`: enable/disable frame OCR (default true).

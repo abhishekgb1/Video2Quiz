@@ -29,7 +29,7 @@ load_dotenv()
 router = APIRouter(prefix="/videos", tags=["Videos"])
 logger = logging.getLogger(__name__)
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 SESSION_TTL_MINUTES = max(1, int(os.getenv("SESSION_TTL_MINUTES", "5")))
 
 
