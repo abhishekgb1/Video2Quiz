@@ -167,6 +167,22 @@ def test_temporary_sessions_are_isolated_and_expired_data_is_cleaned(client, tmp
     assert client.get("/api/videos", headers=session_a).json() == []
 
 
+def test_session_cleanup_endpoint_deletes_only_its_session(client, tmp_path):
+    session_a = {"X-Session-ID": "cleanup-a"}
+    session_b = {"X-Session-ID": "cleanup-b"}
+    first = client.post("/api/videos/upload", headers=session_a,
+                        files={"file": ("first.mp4", b"first", "video/mp4")}).json()
+    second = client.post("/api/videos/upload", headers=session_b,
+                         files={"file": ("second.mp4", b"second", "video/mp4")}).json()
+
+    response = client.post("/api/videos/sessions/cleanup", headers=session_a)
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted_videos": 1}
+    assert client.get("/api/videos", headers=session_a).json() == []
+    assert [video["id"] for video in client.get("/api/videos", headers=session_b).json()] == [second["id"]]
+
+
 def test_start_exam_uses_latest_version_without_revealing_answers(client):
     video_id, question_ids = create_processed_video({
         1: [("Old question", ["old", "answer"], "answer")],

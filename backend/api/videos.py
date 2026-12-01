@@ -212,6 +212,17 @@ def session_heartbeat(db: Session = Depends(get_db), session_id: str = Depends(g
     return {"active": True, "expires_in_seconds": SESSION_TTL_MINUTES * 60}
 
 
+@router.post("/sessions/cleanup")
+def cleanup_session(db: Session = Depends(get_db), session_id: str = Depends(get_session_id)):
+    """Best-effort immediate cleanup when a browser session leaves the app."""
+    videos = db.query(Video).filter(Video.session_id == session_id).all()
+    deleted = 0
+    for video in videos:
+        _delete_video_data(db, video)
+        deleted += 1
+    return {"deleted_videos": deleted}
+
+
 def _delete_video_artifacts(video: Video) -> list[str]:
     """Delete only files owned by this application's configured data folders."""
     deleted = []

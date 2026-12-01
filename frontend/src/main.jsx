@@ -5,7 +5,9 @@ import './style.css'
 const API = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
 const ACCEPTED_EXTENSIONS = ['.mp4', '.mov', '.mkv', '.webm', '.avi']
 const SESSION_KEY = 'video2quiz-temporary-session'
-const SESSION_ID = sessionStorage.getItem(SESSION_KEY) || (globalThis.crypto?.randomUUID?.() || `session-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+// A reload starts a new temporary session. The previous session is cleaned up
+// by pagehide and by the backend expiry worker if that request fails.
+const SESSION_ID = globalThis.crypto?.randomUUID?.() || `session-${Date.now()}-${Math.random().toString(36).slice(2)}`
 sessionStorage.setItem(SESSION_KEY, SESSION_ID)
 
 function apiFetch(url, options = {}) {
@@ -117,7 +119,14 @@ function App() {
     refresh()
     const timer = setInterval(() => refresh({ silent: true }), 5000)
     const heartbeat = setInterval(() => apiFetch(`${API}/videos/sessions/heartbeat`, { method: 'POST' }).catch(() => {}), 60000)
-    return () => { clearInterval(timer); clearInterval(heartbeat) }
+    const cleanup = () => fetch(`${API}/videos/sessions/cleanup`, {
+      method: 'POST', headers: { 'X-Session-ID': SESSION_ID }, keepalive: true,
+    }).catch(() => {})
+    window.addEventListener('pagehide', cleanup)
+    return () => {
+      clearInterval(timer); clearInterval(heartbeat)
+      window.removeEventListener('pagehide', cleanup)
+    }
   }, [])
 
   const stats = useMemo(() => ({

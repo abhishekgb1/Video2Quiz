@@ -31,6 +31,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Video2Quiz API", description="Turn educational videos into timestamped practice quizzes.",
               version="0.5.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def temporary_response_headers(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    return response
 app.add_middleware(CORSMiddleware, allow_origins=[origin.strip() for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if origin.strip()],
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.include_router(videos_router, prefix="/api")
