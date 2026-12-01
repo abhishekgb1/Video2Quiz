@@ -20,4 +20,4 @@ COPY migrations/ ./migrations/
 COPY alembic.ini ./
 COPY --from=frontend /app/frontend/dist ./frontend/dist
 ENV OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-10000}"]
+CMD ["sh", "-c", "mkdir -p /tmp/video2quiz && alembic upgrade head && exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-10000}"]
