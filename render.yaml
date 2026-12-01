@@ -1,11 +1,3 @@
-databases:
-  - name: video2quiz-db
-    databaseName: video2quiz
-    user: video2quiz
-    region: singapore
-    plan: free
-    postgresMajorVersion: "18"
-
 services:
   - type: web
     name: video2quiz
@@ -15,9 +7,7 @@ services:
     healthCheckPath: /
     envVars:
       - key: DATABASE_URL
-        fromDatabase:
-          name: video2quiz-db
-          property: connectionString
+        value: sqlite:////tmp/video2quiz/video2quiz.db
       - key: VIDEO2QUIZ_DATA_DIR
         value: /tmp/video2quiz
       - key: WHISPER_MODEL
