@@ -1,4 +1,4 @@
-import json, logging, os, shutil
+import json, logging, os, shutil, subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
@@ -30,6 +30,7 @@ router = APIRouter(prefix="/videos", tags=["Videos"])
 logger = logging.getLogger(__name__)
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
+MAX_VIDEO_DURATION_SECONDS = int(os.getenv("MAX_VIDEO_DURATION_SECONDS", "300"))
 SESSION_TTL_MINUTES = max(1, int(os.getenv("SESSION_TTL_MINUTES", "5")))
 
 
@@ -49,6 +50,21 @@ def _touch_session(db: Session, session_id: str) -> None:
         {Video.session_expires_at: _session_expiry()}, synchronize_session=False
     )
     db.commit()
+
+
+def _probe_duration(path: Path) -> int | None:
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode != 0:
+            return None
+        duration = float((result.stdout or "").strip())
+        return max(0, int(duration))
+    except (FileNotFoundError, ValueError, subprocess.TimeoutExpired):
+        return None
 
 
 def _quiz_questions(db: Session, video_id: int):
@@ -115,8 +131,12 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
         raise
     finally:
         await file.close()
+    duration_seconds = _probe_duration(destination)
+    if duration_seconds is not None and duration_seconds > MAX_VIDEO_DURATION_SECONDS:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=413, detail=f"Video is {duration_seconds // 60} minutes long. Free processing is limited to {MAX_VIDEO_DURATION_SECONDS // 60} minutes.")
     video = Video(source_type="upload", session_id=session_id, session_expires_at=_session_expiry(), original_filename=(file.filename or "uploaded_video")[:255],
-                  stored_filename=stored_filename, file_path=str(destination.resolve()), status="uploaded")
+                  stored_filename=stored_filename, file_path=str(destination.resolve()), duration_seconds=duration_seconds, status="uploaded")
     try:
         db.add(video); db.commit(); db.refresh(video)
     except Exception:
